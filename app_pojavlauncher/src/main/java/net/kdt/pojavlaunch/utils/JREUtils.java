@@ -29,6 +29,8 @@ import net.kdt.pojavlaunch.lifecycle.LifecycleAwareAlertDialog;
 import net.kdt.pojavlaunch.multirt.MultiRTUtils;
 import net.kdt.pojavlaunch.multirt.Runtime;
 import net.kdt.pojavlaunch.plugins.FFmpegPlugin;
+import net.kdt.pojavlaunch.plugins.RendererPlugin;
+import net.kdt.pojavlaunch.plugins.RendererPluginManager;
 import net.kdt.pojavlaunch.prefs.*;
 import org.lwjgl.glfw.*;
 
@@ -158,6 +160,10 @@ public class JREUtils {
         if(FFmpegPlugin.isAvailable) {
             ldLibraryPath.append(FFmpegPlugin.libraryPath).append(":");
         }
+        RendererPlugin rendererPlugin = RendererPluginManager.getSelectedPlugin();
+        if(rendererPlugin != null) {
+            ldLibraryPath.append(rendererPlugin.path).append(":");
+        }
         ldLibraryPath.append(jreHome)
                 .append("/").append(Tools.DIRNAME_HOME_JRE)
                 .append("/jli:").append(jreHome).append("/").append(Tools.DIRNAME_HOME_JRE)
@@ -212,7 +218,14 @@ public class JREUtils {
             envMap.put("POJAV_FFMPEG_PATH", FFmpegPlugin.executablePath);
         }
 
-        if(LOCAL_RENDERER != null) {
+        RendererPlugin selectedPlugin = RendererPluginManager.getSelectedPlugin();
+        // The renderer id that the native side understands (a plugin has its own)
+        String rendererId = selectedPlugin != null ? selectedPlugin.id : LOCAL_RENDERER;
+        if(selectedPlugin != null) {
+            envMap.put("POJAV_RENDERER", selectedPlugin.id);
+            envMap.putAll(selectedPlugin.env);
+            envMap.put("POJAVEXEC_EGL", selectedPlugin.eglName);
+        } else if(LOCAL_RENDERER != null) {
             envMap.put("POJAV_RENDERER", LOCAL_RENDERER);
             if(LOCAL_RENDERER.equals("opengles3_ltw")) {
                 envMap.put("LIBGL_ES", "3");
@@ -231,8 +244,8 @@ public class JREUtils {
             if (glesMajor < 3) {
                 //fallback to 2 since it's the minimum for the entire app
                 envMap.put("LIBGL_ES","2");
-            } else if (LOCAL_RENDERER.startsWith("opengles")) {
-                envMap.put("LIBGL_ES", LOCAL_RENDERER.replace("opengles", "").replace("_5", ""));
+            } else if (rendererId.startsWith("opengles")) {
+                envMap.put("LIBGL_ES", rendererId.replace("opengles", "").replace("_5", ""));
             } else {
                 // TODO if can: other backends such as Vulkan.
                 // Sure, they should provide GLES 3 support.
@@ -462,6 +475,23 @@ public class JREUtils {
      */
     public static String loadGraphicsLibrary(){
         if(LOCAL_RENDERER == null) return null;
+        RendererPlugin plugin = RendererPluginManager.getSelectedPlugin();
+        if(plugin != null) {
+            for(String lib : plugin.dlopen) dlopen(plugin.path + "/" + lib);
+            String pluginLibrary = plugin.getGlLibraryPath();
+            if(dlopen(pluginLibrary) || dlopen(findInLdLibPath(plugin.glName))) return pluginLibrary;
+            Log.e("RENDER_LIBRARY", "Failed to load renderer plugin " + pluginLibrary + ". Falling back to GL4ES 1.1.4");
+            LOCAL_RENDERER = "opengles2";
+            try {
+                // The environment was already set up for the plugin, undo that
+                Os.setenv("POJAV_RENDERER", "opengles2", true);
+                Os.setenv("POJAVEXEC_EGL", "libEGL.so", true);
+            } catch (ErrnoException | NullPointerException e) {
+                Log.e("RENDER_LIBRARY", "Failed to reset renderer environment", e);
+            }
+            dlopen(NATIVE_LIB_DIR + "/libgl4es_114.so");
+            return "libgl4es_114.so";
+        }
         String renderLibrary;
         switch (LOCAL_RENDERER){
             case "opengles2":
